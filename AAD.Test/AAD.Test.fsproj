@@ -13,6 +13,7 @@
     </Content>
     <Compile Include="Settings.fs" />
     <Compile Include="Logging.fs" />
+    <Compile Include="LoggingTests.fs" />
     <Compile Include="TestsCommon.fs" />
     <Compile Include="DomainTests.fs" />
     <Compile Include="ResourceProxy.fs" />

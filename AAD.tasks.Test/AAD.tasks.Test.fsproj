@@ -13,6 +13,7 @@
     </Content>
     <Compile Include="../AAD.Test/Settings.fs" />
     <Compile Include="../AAD.Test/Logging.fs" />
+    <Compile Include="../AAD.Test/LoggingTests.fs" />
     <Compile Include="TestsCommon.fs" />
     <Compile Include="ResourceProxy.fs" />
     <Compile Include="ResourceServers.fs" />

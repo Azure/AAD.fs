@@ -1,0 +1,132 @@
+trigger:
+  batch: true
+  branches:
+    include:
+    - master
+
+pr: none
+
+variables:
+  PACKAGE_PATCH_OFFSET: '0'
+  PREVIEW_FEED: https://pkgs.dev.azure.com/avs-oss/Public/_packaging/OSS-FSharp-Preview/nuget/v3/index.json
+
+resources:
+  repositories:
+  - repository: 1esPipelines
+    type: git
+    name: 1ESPipelineTemplates/1ESPipelineTemplates
+    ref: refs/tags/release
+
+extends:
+  template: v1/1ES.Official.PipelineTemplate.yml@1esPipelines
+  parameters:
+    pool:
+      name: $(PREVIEW_POOL_NAME)
+      image: $(PREVIEW_POOL_IMAGE)
+      os: linux
+      hostArchitecture: Arm64
+    sdl:
+      sourceAnalysisPool:
+        name: $(PREVIEW_SOURCE_ANALYSIS_POOL_NAME)
+        image: $(PREVIEW_SOURCE_ANALYSIS_POOL_IMAGE)
+        os: windows
+    stages:
+    - stage: build
+      displayName: Build and package preview
+      condition: >-
+        and(succeeded(),
+            eq(variables['Build.Repository.Name'], 'Azure/AAD.fs'),
+            in(variables['Build.Reason'], 'IndividualCI', 'BatchedCI', 'Manual'),
+            eq(variables['Build.SourceBranch'], 'refs/heads/master'))
+      jobs:
+      - job: build
+        workspace:
+          clean: all
+        templateContext:
+          outputs:
+          - output: pipelineArtifact
+            targetPath: $(Build.ArtifactStagingDirectory)/drop
+            artifactName: candidate
+        steps:
+        - checkout: self
+          clean: true
+          persistCredentials: false
+        - script: ./build.fsx -t preview
+          displayName: Build, test, document and package all four previews
+          env:
+            ARTIFACT_DIRECTORY: $(Build.ArtifactStagingDirectory)/drop
+            CHECK_DIRECTORY: $(Agent.TempDirectory)/pipeline-contracts
+        - task: PublishTestResults@2
+          condition: succeededOrFailed()
+          inputs:
+            testResultsFormat: VSTest
+            testResultsFiles: '$(Build.ArtifactStagingDirectory)/drop/results/offline/*.trx'
+            failTaskOnFailedTests: true
+            failTaskOnFailureToPublishResults: true
+            failTaskOnMissingResultsFile: true
+
+    - stage: integration
+      displayName: Test and publish preview
+      dependsOn: build
+      # Configure an exclusive-lock check on this protected variable group.
+      lockBehavior: sequential
+      variables:
+      - group: AAD-fs-Integration
+      condition: >-
+        and(succeeded(),
+            eq(variables['Build.Repository.Name'], 'Azure/AAD.fs'),
+            in(variables['Build.Reason'], 'IndividualCI', 'BatchedCI', 'Manual'),
+            eq(variables['Build.SourceBranch'], 'refs/heads/master'))
+      jobs:
+      - job: integration
+        timeoutInMinutes: 30
+        templateContext:
+          inputs:
+          - input: pipelineArtifact
+            artifactName: candidate
+            targetPath: $(Pipeline.Workspace)/drop
+          outputs:
+          - output: pipelineArtifact
+            targetPath: $(Pipeline.Workspace)/drop
+            artifactName: drop
+        steps:
+        - checkout: self
+          clean: true
+          fetchDepth: 0
+          persistCredentials: false
+        - script: ./build.fsx -t check-trust
+          displayName: Check trusted master ancestry before credentials
+        - script: ./build.fsx -t preview-integration
+          displayName: Test the packaged binaries with the dedicated Entra applications
+          env:
+            ARTIFACT_DIRECTORY: $(Pipeline.Workspace)/drop
+            AAD_TEST_USE_ENVIRONMENT: 'true'
+            AAD_TEST_APP_ID: $(AAD_TEST_APP_ID)
+            AAD_TEST_TENANT_ID: $(AAD_TEST_TENANT_ID)
+            AAD_TEST_READER_APP_ID: $(AAD_TEST_READER_APP_ID)
+            AAD_TEST_READER_SECRET: $(AAD_TEST_READER_SECRET)
+            AAD_TEST_WRITER_APP_ID: $(AAD_TEST_WRITER_APP_ID)
+            AAD_TEST_WRITER_SECRET: $(AAD_TEST_WRITER_SECRET)
+            AAD_TEST_ADMIN_APP_ID: $(AAD_TEST_ADMIN_APP_ID)
+            AAD_TEST_ADMIN_SECRET: $(AAD_TEST_ADMIN_SECRET)
+        - task: PublishTestResults@2
+          condition: succeededOrFailed()
+          inputs:
+            testResultsFormat: VSTest
+            testResultsFiles: '$(Pipeline.Workspace)/drop/results/integration/*.trx'
+            failTaskOnFailedTests: true
+            failTaskOnFailureToPublishResults: true
+            failTaskOnMissingResultsFile: true
+        - task: AzureCLI@2
+          displayName: Publish the tested previews to the preview feed
+          inputs:
+            azureSubscription: AAD-fs-Preview-Feed
+            scriptType: bash
+            scriptLocation: inlineScript
+            addSpnToEnvironment: false
+            useGlobalConfig: false
+            visibleAzLogin: false
+            inlineScript: ./build.fsx -t preview-publish
+          env:
+            ARTIFACT_DIRECTORY: $(Pipeline.Workspace)/drop
+            PREVIEW_FEED: $(PREVIEW_FEED)

@@ -1,0 +1,29 @@
+stages:
+- stage: Build
+  displayName: Build, test and package
+  jobs:
+  - job: Build
+    workspace:
+      clean: all
+    templateContext:
+      outputs:
+      - output: pipelineArtifact
+        targetPath: $(Build.ArtifactStagingDirectory)/drop
+        artifactName: drop
+    steps:
+    - checkout: self
+      clean: true
+      persistCredentials: false
+    - script: ./build.fsx -t ci
+      displayName: Run credential-free build, offline tests, docs and packaging
+      env:
+        ARTIFACT_DIRECTORY: $(Build.ArtifactStagingDirectory)/drop
+        CHECK_DIRECTORY: $(Agent.TempDirectory)/pipeline-contracts
+    - task: PublishTestResults@2
+      condition: succeededOrFailed()
+      inputs:
+        testResultsFormat: VSTest
+        testResultsFiles: '$(Build.ArtifactStagingDirectory)/drop/results/offline/*.trx'
+        failTaskOnFailedTests: true
+        failTaskOnFailureToPublishResults: true
+        failTaskOnMissingResultsFile: true

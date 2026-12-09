@@ -1,6 +1,6 @@
 ## F# Web API endpoint protection using Azure AD roles
 
-[![Build](https://github.com/Azure/AAD.fs/actions/workflows/azure.aad.fs.yml/badge.svg)](https://github.com/Azure/AAD.fs/actions/workflows/azure.aad.fs.yml)
+[Build and release with Azure Pipelines](docs/azure-pipelines.md)
 [![NuGet](https://img.shields.io/nuget/v/AAD.fs.svg?style=flat)](https://www.nuget.org/packages/AAD.fs/)
 
 #### Consuming the library
@@ -22,11 +22,29 @@ The library ships as following packages:
 #### Building
 
 ##### Prerequisites
-The build requires at least .NET Core SDK 8 installed.
+Install the .NET SDK selected by `global.json` (10.0.403 with latest-patch
+roll-forward) and restore dependencies from the approved feed in `NuGet.config`.
+New dependency versions must first be saved to that feed by a maintainer;
+CI restores anonymously. See the [pipeline setup guide](docs/azure-pipelines.md).
+
 When building for the first time restore the local tools, in this directory run:
 
 * `dotnet tool restore`, then
 * `dotnet fsi build.fsx` or try `./build.fsx --list` to see the available targets.
+
+For the credential-free build, offline tests, documentation and packages:
+
+```text
+./build.fsx -t ci
+```
+
+PR validation uses 1ES Unofficial in `avs-oss/Public`. Master builds produce and
+integration-test previews through 1ES Official. A manual OneBranch run in
+`msazure/One` promotes one tested preview, signs all four packages without
+rebuilding, and waits for release approval before publishing to nuget.org.
+Tags no longer trigger publication. Agents require preinstalled tools; pipeline
+definitions, protected settings, connections and approvals require the
+[administrator setup](docs/azure-pipelines.md).
 
 #### Test scenario
 The test scenario implements authorization using [Azure Application Roles](https://docs.microsoft.com/en-us/azure/active-directory/develop/howto-add-app-roles-in-azure-ad-apps). The sample application can be found in your Azure Active Directory once provisioned:
