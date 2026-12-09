@@ -21,6 +21,9 @@ The library ships as following packages:
 
 #### Building
 
+See the [proposed Azure Pipelines migration plan](docs/azure-pipelines-migration.md)
+for the planned CI and release replacement. The current build remains on GitHub Actions.
+
 ##### Prerequisites
 The build requires at least .NET Core SDK 8 installed.
 When building for the first time restore the local tools, in this directory run:
