@@ -1,0 +1,35 @@
+stages:
+- stage: Build
+  displayName: Build, test and package
+  jobs:
+  - job: Build
+    workspace:
+      clean: all
+    templateContext:
+      outputs:
+      - output: pipelineArtifact
+        targetPath: $(Build.ArtifactStagingDirectory)/drop
+        artifactName: drop
+    steps:
+    - checkout: self
+      clean: true
+      persistCredentials: false
+    # WARNING: Runtime SDK download - approved by user; verify checksum in production.
+    - task: UseDotNet@2
+      displayName: Install the .NET SDK pinned by global.json
+      inputs:
+        packageType: sdk
+        useGlobalJson: true
+    - script: ./build.fsx -t ci
+      displayName: Run credential-free build, offline tests, docs and packaging
+      env:
+        ARTIFACT_DIRECTORY: $(Build.ArtifactStagingDirectory)/drop
+        CHECK_DIRECTORY: $(Agent.TempDirectory)/pipeline-contracts
+    - task: PublishTestResults@2
+      condition: succeededOrFailed()
+      inputs:
+        testResultsFormat: VSTest
+        testResultsFiles: '$(Build.ArtifactStagingDirectory)/drop/results/offline/*.trx'
+        failTaskOnFailedTests: true
+        failTaskOnFailureToPublishResults: true
+        failTaskOnMissingResultsFile: true

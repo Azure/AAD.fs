@@ -1,21 +1,22 @@
 (*** hide ***)
-#I "../AAD.tasks.Test/bin/Debug/net10.0"
-#r "TaskBuilder.fs.dll"
+#I "../.fsdocs/references"
+#r "Microsoft.AspNetCore.Http.Abstractions"
+#r "Microsoft.AspNetCore.Http.Features"
+#r "Microsoft.AspNetCore.Http"
 #r "AAD.Giraffe.dll"
 #r "AAD.fs.tasks.dll"
 #r "Giraffe.dll"
+#r "System.IdentityModel.Tokens.Jwt.dll"
 open System
+open System.Threading.Tasks
 open Giraffe
 open AAD
-let httpClient = new Net.Http.HttpClient()
-let audience = [""]
-let authority = Uri("")
 
 (** The sample
 ---------
 The example implements authorization using [Azure Application Roles](https://docs.microsoft.com/en-us/azure/active-directory/develop/howto-add-app-roles-in-azure-ad-apps). The sample application can be found in your Azure Active Directory once provisioned:
 
-- `dotnet fake build -t registerSample`
+- `./build.fsx -t registerSample`
 
 For simplicity, the sample uses service principals as identities for the Requesting Party. The registration creates following items in the AD:
 
@@ -61,26 +62,27 @@ Complex demands can be expressed by combining the patterns with `Any` and `All`,
 The full source code for this sample is in `AAD.tasks.Test/ResourceServers.fs`, but here are the important ingredients:
 *)
 
-backgroundTask {
-    let! protector : PartProtector = 
-        PartProtector.mkDefault httpClient audience authority
-        
-    let read : HttpHandler =
-        protector.Verify (fun ctx -> Task.FromResult <| Pattern ["items"; "r"])
-                         (fun token -> text "Read!")
+let resourceServer httpClient (audience: Audience list) authority =
+    task {
+        let! protector =
+            PartProtector.mkDefault httpClient audience authority
 
-    let write : HttpHandler =
-        protector.Verify (fun ctx -> Task.FromResult <| Pattern ["items"; "w"])
-                         (fun token -> text "Written!")
-        
-    return 
-        choose [
-          HEAD >=> route "/" >=> Successful.NO_CONTENT
-          GET >=> route "/" >=> read
-          PUT >=> route "/" >=> write
-          RequestErrors.NOT_FOUND ""
-        ]
-}
+        let read : HttpHandler =
+            protector.Verify (fun ctx -> Task.FromResult <| Pattern ["items"; "r"])
+                             (fun token -> text "Read!")
+
+        let write : HttpHandler =
+            protector.Verify (fun ctx -> Task.FromResult <| Pattern ["items"; "w"])
+                             (fun token -> text "Written!")
+
+        return
+            choose [
+              HEAD >=> route "/" >=> Successful.NO_CONTENT
+              GET >=> route "/" >=> read
+              PUT >=> route "/" >=> write
+              RequestErrors.NOT_FOUND ""
+            ]
+    }
 
 (** 
 As you can see:

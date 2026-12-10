@@ -1,0 +1,137 @@
+parameters:
+- name: previewRunId
+  displayName: avs-oss AAD.fs-Preview run ID to promote
+  type: number
+  default: 0
+
+trigger: none
+pr: none
+
+variables:
+  # Administrator-owned repository and digest; unresolved values fail closed.
+  WindowsContainerImage: $(OFFICIAL_WINDOWS_IMAGE)@sha256:$(OFFICIAL_WINDOWS_IMAGE_SHA256)
+
+resources:
+  repositories:
+  - repository: templates
+    type: git
+    name: OneBranch.Pipelines/GovernedTemplates
+    ref: refs/heads/main
+
+extends:
+  template: v2/OneBranch.Official.CrossPlat.yml@templates
+  parameters:
+    release:
+      category: NonAzure
+    stages:
+    - stage: build
+      displayName: Promote and sign the tested package set
+      condition: >-
+        and(succeeded(),
+            eq(variables['Build.Repository.Name'], 'Azure/AAD.fs'),
+            eq(variables['Build.Reason'], 'Manual'),
+            eq(variables['Build.SourceBranch'], 'refs/heads/master'))
+      jobs:
+      - job: build
+        pool:
+          type: windows
+        variables:
+          ob_outputDirectory: $(Build.SourcesDirectory)\out\drop
+        steps:
+        - checkout: self
+          clean: true
+          persistCredentials: false
+        # WARNING: Runtime SDK download - approved by user; verify checksum in production.
+        - task: UseDotNet@2
+          displayName: Install the .NET SDK pinned by global.json
+          inputs:
+            packageType: sdk
+            useGlobalJson: true
+        - task: AzureCLI@2
+          displayName: Verify the selected preview run and fetch its drop
+          inputs:
+            azureSubscription: AAD-fs-Preview-Read
+            scriptType: ps
+            scriptLocation: inlineScript
+            addSpnToEnvironment: false
+            useGlobalConfig: false
+            visibleAzLogin: false
+            inlineScript: |
+              dotnet fsi build.fsx -t promote-fetch
+              exit $LASTEXITCODE
+          env:
+            ARTIFACT_DIRECTORY: $(ob_outputDirectory)
+            PREVIEW_RUN_ID: ${{ parameters.previewRunId }}
+        - task: onebranch.pipeline.signing@1
+          displayName: Sign first-party DLLs for both frameworks
+          inputs:
+            command: sign
+            signing_profile: external_distribution
+            files_to_sign: '**/*.dll'
+            search_root: $(Build.SourcesDirectory)\out\drop.signing
+        - powershell: |
+            dotnet fsi build.fsx -t promote-pack
+            exit $LASTEXITCODE
+          displayName: Verify signed DLLs and repack without rebuilding
+          env:
+            ARTIFACT_DIRECTORY: $(ob_outputDirectory)
+        - task: onebranch.pipeline.signing@1
+          displayName: Sign all four NuGet packages
+          inputs:
+            command: sign
+            cp_code: CP-401405
+            files_to_sign: '*.nupkg'
+            search_root: $(Build.SourcesDirectory)\out\drop\nuget
+        - powershell: |
+            dotnet fsi build.fsx -t promote-stage
+            exit $LASTEXITCODE
+          displayName: Verify signatures and seal the promoted package set
+          env:
+            ARTIFACT_DIRECTORY: $(ob_outputDirectory)
+
+    - stage: release
+      displayName: Approve and publish to nuget.org
+      dependsOn: build
+      condition: >-
+        and(succeeded(),
+            eq(variables['Build.Repository.Name'], 'Azure/AAD.fs'),
+            eq(variables['Build.Reason'], 'Manual'),
+            eq(variables['Build.SourceBranch'], 'refs/heads/master'))
+      variables:
+        ob_release_environment: Production
+        ob_release_usedeploymentjob: true
+        ob_deploymentjob_environment: AAD-fs-Release
+      jobs:
+      - job: publish
+        pool:
+          type: release
+          os: windows
+        templateContext:
+          inputs:
+          - input: pipelineArtifact
+            artifactName: drop_build_build
+            path: $(Pipeline.Workspace)\drop
+        steps:
+        - checkout: none
+        # WARNING: Runtime SDK download - approved by user; verify checksum in production.
+        - task: UseDotNet@2
+          displayName: Install the .NET SDK pinned by the drop's global.json
+          inputs:
+            packageType: sdk
+            useGlobalJson: true
+            workingDirectory: $(Pipeline.Workspace)\drop
+        - powershell: |
+            dotnet fsi build.fsx -t publish
+            exit $LASTEXITCODE
+          workingDirectory: $(Pipeline.Workspace)\drop
+          displayName: Validate every package before publication
+          env:
+            ARTIFACT_DIRECTORY: $(Pipeline.Workspace)\drop
+            RELEASE_REQUESTED: 'true'
+        - task: DotNetCoreCLI@2
+          displayName: Publish the validated package set
+          inputs:
+            command: push
+            packagesToPush: $(Pipeline.Workspace)\drop\nuget\*.nupkg
+            nuGetFeedType: external
+            publishFeedCredentials: AAD-fs-NuGetOrg

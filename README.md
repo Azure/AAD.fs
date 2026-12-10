@@ -1,6 +1,5 @@
 ## F# Web API endpoint protection using Azure AD roles
 
-[![Build](https://github.com/Azure/AAD.fs/actions/workflows/azure.aad.fs.yml/badge.svg)](https://github.com/Azure/AAD.fs/actions/workflows/azure.aad.fs.yml)
 [![NuGet](https://img.shields.io/nuget/v/AAD.fs.svg?style=flat)](https://www.nuget.org/packages/AAD.fs/)
 
 #### Consuming the library
@@ -21,12 +20,14 @@ The library ships as following packages:
 
 #### Building
 
-##### Prerequisites
-The build requires at least .NET Core SDK 8 installed.
-When building for the first time restore the local tools, in this directory run:
+From the repository root, run the build, offline tests, documentation, and
+packaging without application or publishing credentials:
 
-* `dotnet tool restore`, then
-* `dotnet fsi build.fsx` or try `./build.fsx --list` to see the available targets.
+```sh
+dotnet fsi build.fsx -t ci
+```
+
+Run `dotnet fsi build.fsx --list` to see the other build targets.
 
 #### Test scenario
 The test scenario implements authorization using [Azure Application Roles](https://docs.microsoft.com/en-us/azure/active-directory/develop/howto-add-app-roles-in-azure-ad-apps). The sample application can be found in your Azure Active Directory once provisioned:
