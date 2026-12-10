@@ -9,11 +9,9 @@ entrypoint; the YAML files separate trust and credentials.
 | [`AAD.fs-Preview` (16)](https://dev.azure.com/avs-oss/Public/_build?definitionId=16) | `avs-oss/Public` | `.pipelines/azure-pipelines-preview.yml` | 1ES Official: build master once, test the artifact against dedicated Entra applications, publish four previews |
 | `AAD.fs` | `msazure/One` | `.pipelines/OneBranch.Official.yml` | OneBranch: manually select a successful preview, sign and repack it without rebuilding, then approve publication |
 
-**Before merging the migration:** administrators must complete resource onboarding,
-verify PR event delivery and replace the old required check only after the new
-one succeeds. YAML alone does not create definitions, grant permissions or
-configure approvals. GitHub Actions and tag-based publishing are replaced;
-pushing a tag is no longer a release operation.
+Administrators must configure pipeline resources and verify PR event delivery
+before making the PR check required. Publishing is initiated by the release
+pipeline, not by pushing a tag.
 
 ## Agent prerequisites and dependency feed
 
@@ -26,12 +24,9 @@ downloaded drop's `global.json`, not a source checkout. The SDK supplies the
 
 Git must be installed on checkout agents. Azure CLI must be preinstalled for
 preview-feed publication and official preview retrieval; `AzureCLI@2` does not
-install the CLI. The reference ASB preview explicitly installs `azure-cli` from
-the Azure Linux Microsoft repository because its ARM64 image lacks it. This
-pipeline has no CLI-install fallback: provision it in the preview image before
-enabling publication. Windows promotion also requires PowerShell and the
-governed signing tasks. The official image remains digest-pinned; no mutable
-container-tag fallback is provided.
+install the CLI. Verify the preview and official images provide it before
+enabling those jobs. Windows promotion also requires PowerShell and the
+governed signing tasks. The official image must be pinned by digest.
 
 Solution and local-tool restore are performed by `ci-restore`; a separate
 fsdocs installation is not an image prerequisite. Integration runs staged test
@@ -54,11 +49,9 @@ FSI resolves `build.fsx`'s `#r` dependencies before `ci-restore` can run.
 Mirror their exact versions, including `MSBuild.StructuredLogger` 2.2.291.
 A warm local package cache can hide missing feed entries.
 
-Check empty-cache solution, tool and FSI restores during onboarding. A feed
-without vulnerability advisory metadata does not establish a clean dependency
-audit. The reference project's setup guide also warns of public-project access
-changes in 2027; confirm the anonymous consumption path with feed owners before
-that transition.
+Check empty-cache solution, tool and FSI restores during onboarding and after
+changes to feed access. A feed without vulnerability advisory metadata does
+not establish a clean dependency audit.
 
 ## PR and preview onboarding
 
@@ -79,14 +72,11 @@ Set these nonsecret definition variables; disable queue-time overrides:
 | PR | `PR_POOL_NAME`, `PR_POOL_IMAGE`, `PR_SOURCE_ANALYSIS_POOL_NAME`, `PR_SOURCE_ANALYSIS_POOL_IMAGE` |
 | Preview | `PREVIEW_POOL_NAME`, `PREVIEW_POOL_IMAGE`, `PREVIEW_SOURCE_ANALYSIS_POOL_NAME`, `PREVIEW_SOURCE_ANALYSIS_POOL_IMAGE` |
 
-Use authorized, isolated Azure Linux ARM64 build agents and Windows source
-analysis agents. The ASB reference uses the `avs-management-1es-arm64-pool-westus2`
-pool with `avs-management-azure-linux-3-arm64-1es-image-westus2`, and
-`avs-management-1es-hosted-pool` with
-`avs-management-windows-2025-1es-image` for analysis. Those are precedents,
-not evidence that the remaining image prerequisites are installed. Authorize
-both pools for each AAD.fs definition individually; do not enable access for
-all pipelines.
+Use `avs-management-1es-arm64-pool-westus2` with
+`avs-management-azure-linux-3-arm64-1es-image-westus2` for builds, and
+`avs-management-1es-hosted-pool` with `avs-management-windows-2025-1es-image`
+for source analysis. Verify the image prerequisites above. Authorize both pools
+for each AAD.fs definition individually; do not enable access for all pipelines.
 Retain required 1ES output scanning and SBOM checks; resolve scanner/image
 compatibility with the template owners.
 
@@ -100,8 +90,7 @@ identity must not be a preview-feed writer.
 
 Provision an AAD.fs-specific resource application, Reader/Writer/Admin client
 applications and their role assignments outside the pipeline. `registerSample`
-is a developer provisioning target, not a CI dependency. Do not copy the ASB
-Service Bus namespace or its credential-selection settings.
+is a developer provisioning target, not a CI dependency.
 
 Create the protected variable group `AAD-fs-Integration` with:
 
@@ -163,9 +152,9 @@ Create these AAD.fs-specific resources:
   `avs-oss/Public`; no feed-write or application-provisioning rights.
 - `AAD-fs-NuGetOrg`: external NuGet connection to
   `https://api.nuget.org/v3/index.json`, scoped to pushing new versions of the
-  four AAD.fs packages. Confirm all four package owners authorize this release
-  identity. The reference uses expiring scoped NuGet keys; GitHub's OIDC
-  trusted-publisher policy is not an ADO publishing credential.
+  four AAD.fs packages. Use an expiring key and confirm all four package owners
+  authorize this release identity. GitHub's OIDC trusted-publisher policy is not
+  an ADO publishing credential.
 - `AAD-fs-Release`: environment with required human approval, requester
   self-approval disabled, an appropriate timeout and restricted administrators.
 

@@ -21,30 +21,17 @@ The library ships as following packages:
 
 #### Building
 
-##### Prerequisites
-Install the .NET SDK selected by `global.json` (10.0.403 with latest-patch
-roll-forward) and restore dependencies from the approved feed in `NuGet.config`.
-New dependency versions must first be saved to that feed by a maintainer;
-CI restores anonymously. See the [pipeline setup guide](docs/azure-pipelines.md).
+Install the .NET SDK selected by `global.json`. Dependencies are restored
+from the feed configured in `NuGet.config`.
 
-When building for the first time restore the local tools, in this directory run:
+From the repository root, run the build, offline tests, documentation, and
+packaging without application or publishing credentials:
 
-* `dotnet tool restore`, then
-* `dotnet fsi build.fsx` or try `./build.fsx --list` to see the available targets.
-
-For the credential-free build, offline tests, documentation and packages:
-
-```text
-./build.fsx -t ci
+```sh
+dotnet fsi build.fsx -t ci
 ```
 
-PR validation uses 1ES Unofficial in `avs-oss/Public`. Master builds produce and
-integration-test previews through 1ES Official. A manual OneBranch run in
-`msazure/One` promotes one tested preview, signs all four packages without
-rebuilding, and waits for release approval before publishing to nuget.org.
-Tags no longer trigger publication. Pipeline jobs install the SDK selected by
-`global.json`; Git, Azure CLI where used, protected settings, connections and
-approvals require the [administrator setup](docs/azure-pipelines.md).
+Run `dotnet fsi build.fsx --list` to see the other build targets.
 
 #### Test scenario
 The test scenario implements authorization using [Azure Application Roles](https://docs.microsoft.com/en-us/azure/active-directory/develop/howto-add-app-roles-in-azure-ad-apps). The sample application can be found in your Azure Active Directory once provisioned:
