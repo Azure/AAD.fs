@@ -1,6 +1,5 @@
 ## F# Web API endpoint protection using Azure AD roles
 
-[Build and release with Azure Pipelines](docs/azure-pipelines.md)
 [![NuGet](https://img.shields.io/nuget/v/AAD.fs.svg?style=flat)](https://www.nuget.org/packages/AAD.fs/)
 
 #### Consuming the library
