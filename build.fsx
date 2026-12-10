@@ -4,7 +4,7 @@
 #r "nuget: Fake.IO.FileSystem, 6.2.0"
 #r "nuget: Fake.Core.ReleaseNotes, 6.2.0"
 #r "nuget: Fake.Tools.Git, 6.2.0"
-#r "nuget: MSBuild.StructuredLogger, 2.2.243"
+#r "nuget: MSBuild.StructuredLogger, 2.2.291"
 
 open Fake.Core
 open Fake.Core.TargetOperators

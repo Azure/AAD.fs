@@ -50,6 +50,10 @@ dependency version from its approved NuGet.org upstream before CI can restore
 it. Never grant untrusted builds upstream-saving or feed-publishing rights,
 authenticate fork restores, or add a direct NuGet.org fallback.
 
+FSI resolves `build.fsx`'s `#r` dependencies before `ci-restore` can run.
+Mirror their exact versions, including `MSBuild.StructuredLogger` 2.2.291.
+A warm local package cache can hide missing feed entries.
+
 Check empty-cache solution, tool and FSI restores during onboarding. A feed
 without vulnerability advisory metadata does not establish a clean dependency
 audit. The reference project's setup guide also warns of public-project access
@@ -230,8 +234,11 @@ Windows signatures, rejected approvals and an approved release separately.
 Offline contract checks cannot establish any of those external permissions or
 execution results.
 
-Replace GitHub's required status only after ADO reports success. Review the
-CodeQL Actions-language setup when removing workflows; retain Dependabot.
+Replace GitHub's required status only after ADO reports success. Remove the
+obsolete Actions language from GitHub's default CodeQL setup when no workflows
+remain; otherwise its analysis fails because it finds no Actions source.
+Changing default code-scanning setup requires repository security permissions.
+Retain Dependabot.
 Retire only unused AAD.fs-specific GitHub environment/secrets and NuGet
 trusted-publisher access after the new release path is verified. Do not delete
 shared connections or identities.
