@@ -21,9 +21,6 @@ The library ships as following packages:
 
 #### Building
 
-Install the .NET SDK selected by `global.json`. Dependencies are restored
-from the feed configured in `NuGet.config`.
-
 From the repository root, run the build, offline tests, documentation, and
 packaging without application or publishing credentials:
 
