@@ -51,6 +51,12 @@ extends:
         - checkout: self
           clean: true
           persistCredentials: false
+        # WARNING: Runtime SDK download - approved by user; verify checksum in production.
+        - task: UseDotNet@2
+          displayName: Install the .NET SDK pinned by global.json
+          inputs:
+            packageType: sdk
+            useGlobalJson: true
         - script: ./build.fsx -t preview
           displayName: Build, test, document and package all four previews
           env:
@@ -94,6 +100,12 @@ extends:
           clean: true
           fetchDepth: 0
           persistCredentials: false
+        # WARNING: Runtime SDK download - approved by user; verify checksum in production.
+        - task: UseDotNet@2
+          displayName: Install the .NET SDK pinned by global.json
+          inputs:
+            packageType: sdk
+            useGlobalJson: true
         - script: ./build.fsx -t check-trust
           displayName: Check trusted master ancestry before credentials
         - script: ./build.fsx -t preview-integration

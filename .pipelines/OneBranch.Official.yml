@@ -41,6 +41,12 @@ extends:
         - checkout: self
           clean: true
           persistCredentials: false
+        # WARNING: Runtime SDK download - approved by user; verify checksum in production.
+        - task: UseDotNet@2
+          displayName: Install the .NET SDK pinned by global.json
+          inputs:
+            packageType: sdk
+            useGlobalJson: true
         - task: AzureCLI@2
           displayName: Verify the selected preview run and fetch its drop
           inputs:
@@ -107,6 +113,13 @@ extends:
             path: $(Pipeline.Workspace)\drop
         steps:
         - checkout: none
+        # WARNING: Runtime SDK download - approved by user; verify checksum in production.
+        - task: UseDotNet@2
+          displayName: Install the .NET SDK pinned by the drop's global.json
+          inputs:
+            packageType: sdk
+            useGlobalJson: true
+            workingDirectory: $(Pipeline.Workspace)\drop
         - powershell: |
             dotnet fsi build.fsx -t publish
             exit $LASTEXITCODE

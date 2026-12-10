@@ -51,6 +51,30 @@ let rejects name (message: string) action =
     let error = try action (); "" with e -> e.Message
     check name (error <> "" && error.Contains(message, StringComparison.Ordinal))
 
+// Each job starts on a fresh agent: a bootstrap in another job is not sufficient.
+let pipelineJob relative name =
+    let yaml = File.ReadAllText(Path.Combine(Build.root, ".pipelines", relative))
+    let jobs = Text.RegularExpressions.Regex.Matches(yaml, @"(?m)^( *)- job: (\w+)\s*$")
+    let job = jobs |> Seq.cast<Text.RegularExpressions.Match> |> Seq.find (fun job -> job.Groups[2].Value = name)
+    let following = jobs |> Seq.cast<Text.RegularExpressions.Match> |> Seq.tryFind (fun next -> next.Index > job.Index)
+    yaml.Substring(job.Index, (following |> Option.map _.Index |> Option.defaultValue yaml.Length) - job.Index)
+
+for relative, name, artifactOnly in
+    ["build.yml", "Build", false
+     "azure-pipelines-preview.yml", "build", false
+     "azure-pipelines-preview.yml", "integration", false
+     "OneBranch.Official.yml", "build", false
+     "OneBranch.Official.yml", "publish", true] do
+    let job = pipelineJob relative name
+    let bootstrap = Text.RegularExpressions.Regex.Match(job, @"(?m)^( *)- task: UseDotNet@2\s*\r?\n(?:(?!\1- ).*(?:\r?\n|$))*")
+    let entrypoint = job.IndexOf("build.fsx", StringComparison.Ordinal)
+    check $"{relative}/{name} installs global.json SDK before its first entrypoint"
+        (bootstrap.Success && entrypoint > bootstrap.Index + bootstrap.Length
+         && Text.RegularExpressions.Regex.IsMatch(bootstrap.Value, @"(?m)^\s+useGlobalJson: true\s*$"))
+    if artifactOnly then
+        check "artifact-only release locates global.json in the downloaded drop"
+            (Text.RegularExpressions.Regex.IsMatch(bootstrap.Value, @"(?m)^\s+workingDirectory: ['""]?\$\(Pipeline.Workspace\)[/\\]drop['""]?\s*$"))
+
 let timer = Stopwatch.StartNew()
 rejects "hung integration child process is killed at deadline" "timeout" (fun () ->
     runTimed (TimeSpan.FromMilliseconds 100.) Build.root "dotnet"

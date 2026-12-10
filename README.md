@@ -42,9 +42,9 @@ PR validation uses 1ES Unofficial in `avs-oss/Public`. Master builds produce and
 integration-test previews through 1ES Official. A manual OneBranch run in
 `msazure/One` promotes one tested preview, signs all four packages without
 rebuilding, and waits for release approval before publishing to nuget.org.
-Tags no longer trigger publication. Agents require preinstalled tools; pipeline
-definitions, protected settings, connections and approvals require the
-[administrator setup](docs/azure-pipelines.md).
+Tags no longer trigger publication. Pipeline jobs install the SDK selected by
+`global.json`; Git, Azure CLI where used, protected settings, connections and
+approvals require the [administrator setup](docs/azure-pipelines.md).
 
 #### Test scenario
 The test scenario implements authorization using [Azure Application Roles](https://docs.microsoft.com/en-us/azure/active-directory/develop/howto-add-app-roles-in-azure-ad-apps). The sample application can be found in your Azure Active Directory once provisioned:

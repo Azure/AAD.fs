@@ -5,11 +5,11 @@ entrypoint; the YAML files separate trust and credentials.
 
 | Definition | Host | YAML | Purpose |
 |---|---|---|---|
-| `AAD.fs-PR` | `avs-oss/Public` | `.pipelines/azure-pipelines-pr.yml` | 1ES Unofficial: unsigned build, offline tests, docs and packages; no application or publishing credentials |
-| `AAD.fs-Preview` | `avs-oss/Public` | `.pipelines/azure-pipelines-preview.yml` | 1ES Official: build master once, test the artifact against dedicated Entra applications, publish four previews |
+| [`AAD.fs-PR` (15)](https://dev.azure.com/avs-oss/Public/_build?definitionId=15) | `avs-oss/Public` | `.pipelines/azure-pipelines-pr.yml` | 1ES Unofficial: unsigned build, offline tests, docs and packages; no application or publishing credentials |
+| [`AAD.fs-Preview` (16)](https://dev.azure.com/avs-oss/Public/_build?definitionId=16) | `avs-oss/Public` | `.pipelines/azure-pipelines-preview.yml` | 1ES Official: build master once, test the artifact against dedicated Entra applications, publish four previews |
 | `AAD.fs` | `msazure/One` | `.pipelines/OneBranch.Official.yml` | OneBranch: manually select a successful preview, sign and repack it without rebuilding, then approve publication |
 
-**Before merging the migration:** administrators must onboard these definitions,
+**Before merging the migration:** administrators must complete resource onboarding,
 verify PR event delivery and replace the old required check only after the new
 one succeeds. YAML alone does not create definitions, grant permissions or
 configure approvals. GitHub Actions and tag-based publishing are replaced;
@@ -17,12 +17,26 @@ pushing a tag is no longer a release operation.
 
 ## Agent prerequisites and dependency feed
 
-Images must have the SDK selected by `global.json` (10.0.403, latest patch in
-that feature band), the .NET 10 runtime, and Git installed. Azure CLI must also
-be preinstalled for preview-feed publication and official preview retrieval.
-Windows promotion requires PowerShell, the SDK and the governed signing tasks.
-The release pool must run the same pinned SDK. Missing tools fail the job;
-there is no runtime SDK, CLI or container-tag download fallback.
+Each SDK-consuming job runs `UseDotNet@2` before invoking `build.fsx`, downloading
+the Microsoft SDK selected by `global.json` (10.0.403 with latest-patch
+roll-forward). This includes PR build, preview build, preview integration,
+Windows promotion and the checkout-free release job. Release uses the
+downloaded drop's `global.json`, not a source checkout. The SDK supplies the
+.NET 10 and ASP.NET Core shared frameworks needed by tests and documentation.
+
+Git must be installed on checkout agents. Azure CLI must be preinstalled for
+preview-feed publication and official preview retrieval; `AzureCLI@2` does not
+install the CLI. The reference ASB preview explicitly installs `azure-cli` from
+the Azure Linux Microsoft repository because its ARM64 image lacks it. This
+pipeline has no CLI-install fallback: provision it in the preview image before
+enabling publication. Windows promotion also requires PowerShell and the
+governed signing tasks. The official image remains digest-pinned; no mutable
+container-tag fallback is provided.
+
+Solution and local-tool restore are performed by `ci-restore`; a separate
+fsdocs installation is not an image prerequisite. Integration runs staged test
+binaries without restoring or rebuilding them. Keep full Git history for its
+master-ancestry check.
 
 `NuGet.config` clears inherited package sources and uses only:
 
@@ -44,10 +58,13 @@ that transition.
 
 ## PR and preview onboarding
 
-Create the two `avs-oss/Public` definitions for GitHub `Azure/AAD.fs` with the
-names and YAML paths above. Verify the GitHub App is mapped to this organization;
-otherwise a repository administrator must configure an AAD.fs-specific OAuth
-connection and verify its `push`, `pull_request` and `issue_comment` webhooks.
+The two `avs-oss/Public` definitions use GitHub `Azure/AAD.fs` and the existing
+`Public` GitHub App connection. Once the pipeline YAML is merged, set both
+definitions' default branch to `refs/heads/master`. For reprovisioning, use the
+names and YAML paths above and verify the App can access this repository.
+If an App connection is unavailable, a repository administrator must configure
+an AAD.fs-specific OAuth connection and verify its `push`, `pull_request` and
+`issue_comment` webhooks.
 An OAuth connection stops working if the authorizing account loses access.
 Check actual PR/fork events rather than relying on manual queues.
 
@@ -63,7 +80,9 @@ analysis agents. The ASB reference uses the `avs-management-1es-arm64-pool-westu
 pool with `avs-management-azure-linux-3-arm64-1es-image-westus2`, and
 `avs-management-1es-hosted-pool` with
 `avs-management-windows-2025-1es-image` for analysis. Those are precedents,
-not an AAD.fs authorization or evidence that the required tools are installed.
+not evidence that the remaining image prerequisites are installed. Authorize
+both pools for each AAD.fs definition individually; do not enable access for
+all pipelines.
 Retain required 1ES output scanning and SBOM checks; resolve scanner/image
 compatibility with the template owners.
 
@@ -130,8 +149,8 @@ Onboard `AAD.fs` in `msazure/One` through the supported OneBranch process.
 Set the administrator-owned `OFFICIAL_WINDOWS_IMAGE` to an approved image
 repository (without a tag or digest) and `OFFICIAL_WINDOWS_IMAGE_SHA256` to its
 64-character digest. The YAML constructs a digest-pinned reference and provides
-no mutable tag default. Confirm the image and release pool contain the required
-SDK and tools before enabling the definition.
+no mutable tag default. Confirm Git, PowerShell, Azure CLI and signing support
+where used before enabling the definition; each job installs its pinned SDK.
 
 Create these AAD.fs-specific resources:
 
