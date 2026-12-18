@@ -25,7 +25,7 @@ match fsi.CommandLineArgs |> Array.skip 1 with
 let dotnetOutput (arguments: string list) (variables: (string * string) list) =
     let start = ProcessStartInfo("dotnet", WorkingDirectory = Build.root, RedirectStandardOutput = true, RedirectStandardError = true)
     arguments |> List.iter start.ArgumentList.Add
-    for name in ["BUILD_REPOSITORY_NAME"; "BUILD_REASON"; "BUILD_SOURCEBRANCH"; "AVS_OSS_TOKEN"; "PREVIEW_FEED_TOKEN"; "AAD_TEST_USE_ENVIRONMENT"] do
+    for name in ["BUILD_REPOSITORY_NAME"; "BUILD_REASON"; "BUILD_SOURCEBRANCH"; "AVS_OSS_TOKEN"; "PREVIEW_FEED_TOKEN"] do
         start.Environment.Remove name |> ignore
     for name, value in variables do start.Environment[name] <- value
     let output = StringBuilder()
@@ -51,6 +51,30 @@ let rejects name (message: string) action =
     let error = try action (); "" with e -> e.Message
     check name (error <> "" && error.Contains(message, StringComparison.Ordinal))
 
+let assertPreviewPreflightRejectsMissingCredentials () =
+    let settings =
+        ["AAD_TEST_ASSERTION_SOURCE", "file"
+         "AAD_TEST_APP_ID", "11111111-1111-1111-1111-111111111111"
+         "AAD_TEST_TENANT_ID", "22222222-2222-2222-2222-222222222222"
+         "AAD_TEST_READER_APP_ID", "33333333-3333-3333-3333-333333333333"
+         "AAD_TEST_WRITER_APP_ID", "44444444-4444-4444-4444-444444444444"
+         "AAD_TEST_ADMIN_APP_ID", "55555555-5555-5555-5555-555555555555"
+         "AAD_TEST_READER_SERVICE_CONNECTION_ID", "66666666-6666-6666-6666-666666666666"
+         "AAD_TEST_WRITER_SERVICE_CONNECTION_ID", "77777777-7777-7777-7777-777777777777"
+         "AAD_TEST_ADMIN_SERVICE_CONNECTION_ID", "88888888-8888-8888-8888-888888888888"
+         "SYSTEM_OIDCREQUESTURI", "https://dev.azure.com/example/project/_apis/distributedtask/hubs/build/plans/123/jobs/456/oidctoken"
+         "SYSTEM_ACCESSTOKEN", null]
+    let previous = settings |> List.map (fun (name, _) -> name, Environment.GetEnvironmentVariable name)
+    try
+        for name, value in settings do Environment.SetEnvironmentVariable(name, value)
+        rejects "preview refuses local file mode" "AAD_TEST_ASSERTION_SOURCE" assertPreviewIntegrationSettings
+        Environment.SetEnvironmentVariable("AAD_TEST_ASSERTION_SOURCE", "azure-pipelines")
+        rejects "preview rejects a missing job token" "SYSTEM_ACCESSTOKEN" assertPreviewIntegrationSettings
+    finally
+        for name, value in previous do Environment.SetEnvironmentVariable(name, value)
+
+assertPreviewPreflightRejectsMissingCredentials ()
+
 // Each job starts on a fresh agent: a bootstrap in another job is not sufficient.
 let pipelineJob relative name =
     let yaml = File.ReadAllText(Path.Combine(Build.root, ".pipelines", relative))
@@ -74,6 +98,29 @@ for relative, name, artifactOnly in
     if artifactOnly then
         check "artifact-only release locates global.json in the downloaded drop"
             (Text.RegularExpressions.Regex.IsMatch(bootstrap.Value, @"(?m)^\s+workingDirectory: ['""]?\$\(Pipeline.Workspace\)[/\\]drop['""]?\s*$"))
+
+let previewJob = pipelineJob "azure-pipelines-preview.yml" "integration"
+let previewSteps markers =
+    let positions = markers |> List.map (fun (marker: string) -> previewJob.IndexOf(marker, StringComparison.Ordinal))
+    List.forall (fun index -> index >= 0) positions
+    && (positions |> List.pairwise |> List.forall (fun (before, after) -> before < after))
+check "trust precedes the same-stage protected connection references and the live gate"
+    (previewSteps ["-t check-trust"; "each role in split('Reader,Writer,Admin', ',')"; "- task: AzureCLI@2"
+                   "condition: eq(1, 0)"; "azureSubscription: AAD-fs-Test-${{ role }}"; "-t preview-integration"])
+check "preview runs the test gate before publishing results or packages"
+    (previewSteps ["-t preview-integration"; "PublishTestResults@2"; "-t preview-publish"])
+let integrationStep =
+    let start = previewJob.IndexOf("-t preview-integration", StringComparison.Ordinal)
+    let stop = previewJob.IndexOf("PublishTestResults@2", start, StringComparison.Ordinal)
+    previewJob.Substring(start, stop - start)
+check "the live test step gets the OIDC endpoint and job token"
+    (["AAD_TEST_ASSERTION_SOURCE: azure-pipelines"; "SYSTEM_ACCESSTOKEN: $(System.AccessToken)"
+      "SYSTEM_OIDCREQUESTURI: $(System.OidcRequestUri)"]
+     |> List.forall integrationStep.Contains)
+for role in ["Reader"; "Writer"; "Admin"] do
+    let name = sprintf "AAD_TEST_%s_SERVICE_CONNECTION_ID" (role.ToUpperInvariant())
+    check $"preview maps the {role} service connection into the live test step"
+        (integrationStep.Contains(sprintf "%s: $(%s)" name name))
 
 let timer = Stopwatch.StartNew()
 rejects "hung integration child process is killed at deadline" "timeout" (fun () ->
@@ -140,6 +187,17 @@ Directory.CreateDirectory scratch |> ignore
 
 let fixture = Path.Combine(scratch, Guid.NewGuid().ToString("N"))
 Directory.CreateDirectory fixture |> ignore
+
+let assertStagedBuildLoads () =
+    let staging = Directory.CreateTempSubdirectory("aad-staged-build-").FullName
+    try
+        stageReleaseTools staging
+        let code, output = dotnetOutput ["fsi"; Path.Combine(staging, "build.fsx"); "--list"] []
+        check "artifact-only build entrypoint loads its shared settings source" (code = 0 && output.Contains "publish")
+    finally
+        Directory.Delete(staging, true)
+
+assertStagedBuildLoads ()
 
 let writeZip path (entries: (string * byte[]) list) =
     use stream = File.Create path

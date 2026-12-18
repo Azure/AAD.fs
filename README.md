@@ -30,18 +30,15 @@ dotnet fsi build.fsx -t ci
 Run `dotnet fsi build.fsx --list` to see the other build targets.
 
 #### Test scenario
-The test scenario implements authorization using [Azure Application Roles](https://docs.microsoft.com/en-us/azure/active-directory/develop/howto-add-app-roles-in-azure-ad-apps). The sample application can be found in your Azure Active Directory once provisioned:
-- Search Enterprise Applications for user and group role assignments
-- See Applications for the manfest of the registered application and the information about associated URI and the service principal.
+The integration suites use [Microsoft Entra application roles](https://learn.microsoft.com/en-us/entra/identity-platform/howto-add-app-roles-in-apps). Register a single-tenant test API with the `api://<application-client-id>` identifier URI and the application roles in [`AAD.Test/Roles.json`](AAD.Test/Roles.json). Assign the Reader, Writer, and Admin roles to three separate test service principals, one role per principal. Do not create client secrets.
 
 ##### Running integration tests
-* Make sure you are logged in: `az login`
-* Only once: Register the application and service principals: `dotnet fsi build.fsx -t registerSample`
-* `dotnet fsi build.fsx -t integration`
-> The build script is implemented using [FAKE](https://fake.build/fake-gettingstarted.html).
 
-The registrated application and principals are kept in your Azure subscription and information about them - in your `dotnet user-secrets`, 
-when you no longer need them, you can delete them with `dotnet fsi build.fsx -t unregisterSample`.
+Set `AAD_TEST_TENANT_ID` and `AAD_TEST_APP_ID` to the tenant ID and test API client ID. For each of `READER`, `WRITER`, and `ADMIN`, set `AAD_TEST_<ROLE>_APP_ID` to the corresponding client ID and `AAD_TEST_<ROLE>_ASSERTION_FILE` to an absolute path to a private file containing a fresh OIDC assertion. Run `dotnet fsi build.fsx -t integration`. Offline tests do not need these settings.
+
+For local runs, each test client needs a federated credential that trusts an approved issuer and a distinct workload subject. For example, an approved Kubernetes cluster with a discoverable OIDC issuer can issue a short-lived service-account token for each role via `kubectl create token` with audience `api://AzureADTokenExchange`. Limit token issuance to authorized developers and the three test service accounts. Write the assertions to owner-only files outside the checkout, never to logs, and remove them after testing. `az login` alone does not provide an assertion for these application identities.
+
+For Azure Pipelines, configure three [Azure Resource Manager workload identity federation service connections](https://learn.microsoft.com/en-us/azure/devops/pipelines/release/configure-workload-identity), `AAD-fs-Test-Reader`, `AAD-fs-Test-Writer`, and `AAD-fs-Test-Admin`. Bind each connection's issuer, subject, and audience to its corresponding test app. The connections need a subscription scope but no Azure role assignments. Authorize only the preview pipeline and add a branch-control check allowing only `refs/heads/master` on each connection. Keep these connections separate from the publishing identity; the preview tests request OIDC assertions directly from Azure DevOps and do not log in to Azure Resource Manager. In `AAD-fs-Integration`, keep the exclusive lock and store the tenant ID, four client IDs, and the three service connection IDs under `AAD_TEST_<ROLE>_SERVICE_CONNECTION_ID`. The job requests fresh assertions in memory as needed; do not store them in the variable group.
 
 > Note: 
 > Integration tests demonstrate a couple approaches in requestor error handling:

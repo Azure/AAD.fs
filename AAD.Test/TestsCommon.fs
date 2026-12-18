@@ -19,12 +19,12 @@ let mkHttpClientWith<'test> (output:Xunit.Abstractions.ITestOutputHelper) handle
     let log template args =
         logger.Verbose(template, args |> Seq.map snd |> Array.ofSeq)
 
-    new HttpClient(new Logging.HttpClientLogger(handler,log) :> HttpMessageHandler)
+    // Both local and CI integration runs handle real credentials.
+    new HttpClient(new Logging.HttpClientLogger(handler, log, diagnostics = false) :> HttpMessageHandler)
 
 let mkHttpClient<'test> (output:Xunit.Abstractions.ITestOutputHelper) =
     mkHttpClientWith output (new HttpClientHandler())
 
-let settings = Settings.Load()
 let oidcConfig = 
     OpenIdConnectConfigurationRetriever
         .GetAsync("OpenIdConnectMetadata.json",

@@ -117,6 +117,7 @@ module Internals =
 
 /// Fixture to share initialization across all  3BodyProblem tests
 type Parties() =
+    let settings = Settings.Load()
     let mutable last = None
     let init httpClient =
         async {
@@ -126,7 +127,7 @@ type Parties() =
                 let cts = new CancellationTokenSource()
                 let! address = Sample.start cts
                                             httpClient
-                                            [settings.Audience]
+                                            [Audience settings.Audience]
                                             settings.Authority
                 let proxy = ResourceProxy.mkDefault (Uri address)
                                                     httpClient
@@ -141,57 +142,59 @@ type Parties() =
             | Some(cts,_) -> cts.Cancel()
             | _ -> ()
             
-    member __.Init httpClient = init httpClient |> Async.RunSynchronously
+    member __.Settings = settings
+    member __.Init httpClient = init httpClient
     
 
 [<Trait("Category","integration")>]
 type ThreeBodyProblem(output: Xunit.Abstractions.ITestOutputHelper, fixture: Parties) =
     let httpClient = mkHttpClient output
+    let settings = fixture.Settings
     
     interface IClassFixture<Parties>
 
     [<Fact>]
     member __.``Admin can write and read`` () =
         async {
-          let _, proxy = fixture.Init httpClient
+          let! _, proxy = fixture.Init httpClient
           let requestor = 
-            proxy |> AsyncRequestor.mkNew (ResourceProxy.authenticate ([settings.Scope], ClientId settings.AdminAppId, Secret settings.AdminSecret, settings.Authority))
+            proxy |> AsyncRequestor.mkNew (ResourceProxy.authenticate ([Scope settings.Scope], ClientId settings.AdminAppId, settings.AdminAssertion, settings.Authority))
           let! response = requestor.Call (ProxyResult.bindAsync (fun p -> p.read()))
           response =! Success "Read!"
           let! response = requestor.Call (ProxyResult.bindAsync (fun p -> p.write()))
           response =! Success "Written!"
-        } |> Async.RunSynchronously 
+        } |> Async.StartAsTask
 
     [<Fact>]
     member __.``Writer can write but not read`` () =
         async {
-          let _, proxy = fixture.Init httpClient
+          let! _, proxy = fixture.Init httpClient
           let requestor = 
-            proxy |> AsyncRequestor.mkNew (ResourceProxy.authenticate ([settings.Scope], ClientId settings.WriterAppId, Secret settings.WriterSecret, settings.Authority))
+            proxy |> AsyncRequestor.mkNew (ResourceProxy.authenticate ([Scope settings.Scope], ClientId settings.WriterAppId, settings.WriterAssertion, settings.Authority))
           let! response = requestor.Call (ProxyResult.bindAsync (fun p -> p.read()))
           response =! AuthorizationError HttpStatusCode.Forbidden
           let! response = requestor.Call (ProxyResult.bindAsync (fun p -> p.write()))
           response =! Success "Written!"
-        } |> Async.RunSynchronously 
+        } |> Async.StartAsTask
 
     [<Fact>]
     member __.``Reader can read`` () =
         async {
-          let _, proxy = fixture.Init httpClient
+          let! _, proxy = fixture.Init httpClient
           let requestor = 
-            proxy |> AsyncRequestor.mkNew (ResourceProxy.authenticate ([settings.Scope], ClientId settings.ReaderAppId, Secret settings.ReaderSecret, settings.Authority))
+            proxy |> AsyncRequestor.mkNew (ResourceProxy.authenticate ([Scope settings.Scope], ClientId settings.ReaderAppId, settings.ReaderAssertion, settings.Authority))
           let! response = requestor.Call (ProxyResult.bindAsync (fun p -> p.read()))
           response =! Success "Read!"
-        } |> Async.RunSynchronously 
+        } |> Async.StartAsTask
 
     [<Fact>]
-    member __.``Forbidden`` () =
+    member __.``Anonymous read is forbidden`` () =
         async {
-          let _, proxy = fixture.Init httpClient
+          let! _, proxy = fixture.Init httpClient
 
           let! response = proxy.provision()
           response =! Success ()
 
           let! response = proxy.read()
           response =! AuthorizationError HttpStatusCode.Forbidden
-        } |> Async.RunSynchronously 
+        } |> Async.StartAsTask

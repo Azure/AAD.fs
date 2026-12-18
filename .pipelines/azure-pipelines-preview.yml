@@ -108,19 +108,32 @@ extends:
             useGlobalJson: true
         - script: ./build.fsx -t check-trust
           displayName: Check trusted master ancestry before credentials
+        # Declare the protected connections in this stage. The integration step
+        # requests assertions directly; these steps must not log in to ARM.
+        - ${{ each role in split('Reader,Writer,Admin', ',') }}:
+          - task: AzureCLI@2
+            displayName: Reference the ${{ role }} federated connection
+            condition: eq(1, 0)
+            inputs:
+              azureSubscription: AAD-fs-Test-${{ role }}
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: exit 1
         - script: ./build.fsx -t preview-integration
           displayName: Test the packaged binaries with the dedicated Entra applications
           env:
             ARTIFACT_DIRECTORY: $(Pipeline.Workspace)/drop
-            AAD_TEST_USE_ENVIRONMENT: 'true'
+            AAD_TEST_ASSERTION_SOURCE: azure-pipelines
             AAD_TEST_APP_ID: $(AAD_TEST_APP_ID)
             AAD_TEST_TENANT_ID: $(AAD_TEST_TENANT_ID)
             AAD_TEST_READER_APP_ID: $(AAD_TEST_READER_APP_ID)
-            AAD_TEST_READER_SECRET: $(AAD_TEST_READER_SECRET)
+            AAD_TEST_READER_SERVICE_CONNECTION_ID: $(AAD_TEST_READER_SERVICE_CONNECTION_ID)
             AAD_TEST_WRITER_APP_ID: $(AAD_TEST_WRITER_APP_ID)
-            AAD_TEST_WRITER_SECRET: $(AAD_TEST_WRITER_SECRET)
+            AAD_TEST_WRITER_SERVICE_CONNECTION_ID: $(AAD_TEST_WRITER_SERVICE_CONNECTION_ID)
             AAD_TEST_ADMIN_APP_ID: $(AAD_TEST_ADMIN_APP_ID)
-            AAD_TEST_ADMIN_SECRET: $(AAD_TEST_ADMIN_SECRET)
+            AAD_TEST_ADMIN_SERVICE_CONNECTION_ID: $(AAD_TEST_ADMIN_SERVICE_CONNECTION_ID)
+            SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+            SYSTEM_OIDCREQUESTURI: $(System.OidcRequestUri)
         - task: PublishTestResults@2
           condition: succeededOrFailed()
           inputs:

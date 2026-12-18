@@ -14,31 +14,22 @@ open AAD
 
 (** The sample
 ---------
-The example implements authorization using [Azure Application Roles](https://docs.microsoft.com/en-us/azure/active-directory/develop/howto-add-app-roles-in-azure-ad-apps). The sample application can be found in your Azure Active Directory once provisioned:
+The example implements authorization using [Microsoft Entra application roles](https://learn.microsoft.com/en-us/entra/identity-platform/howto-add-app-roles-in-apps). The resource server validates tokens issued for a test API. Three separate service principals act as clients: one Reader, one Writer, and one Admin.
 
-- `./build.fsx -t registerSample`
-
-For simplicity, the sample uses service principals as identities for the Requesting Party. The registration creates following items in the AD:
-
-- `aad-sample-admin` service principal (Requesting Party) 
-- `aad-sample-reader` service principal (Requesting Party)
-- `aad-sample-writer` service principal (Requesting Party)
-- `aad-fs-sample` application (Resource Server) and corresponging Enterprise Application to manage application role assignments 
-
-> Note: All the identitifiers will have a random suffix added.
-
-`aad-sample` will have following AppRoles defined:
+The test API defines these application role values:
 
 - `Admin` with `*/*` value
 - `Reader` with `items/r` value
 - `Writer` with `items/w` value
 
-Once provisioned you can find these roles in the application's manifest, it will look something like this:
+This page builds without credentials or a live tenant. To run the scenario against Entra, follow the repository's [integration test setup](https://github.com/Azure/AAD.fs#running-integration-tests) to configure workload identity federation for the three clients.
+
+After you register the API, you can find its roles in the application's manifest:
 
 ![appRoles](content/manifest_roles.png)
 
 
-Requesting Party service principals will have the corresponding roles assigned, which you can check in the Enterprise Application's `Users and Groups` blade:
+You can check the client role assignments under **Users and groups** on the API's enterprise application:
 
 ![assignments](content/assignments.png)
 
@@ -87,7 +78,7 @@ let resourceServer httpClient (audience: Audience list) authority =
 (** 
 As you can see:
 
-- all the tokens that `protector` handles are issued for a specific `audience` - our `aad-fs-sample` 
+- `protector` accepts only tokens issued for the configured API audience.
 - the functions that return the demands for a given handler are asynchronous to facilitate potential IO based on the context of the request.
 - `read` HttpHandler demands access with a token that has a claim in one of [`role`, `roles` or `scp`] that matches the pattern `items/r` 
 - `write` HttpHandler demands access with a token that has a claim that matches the pattern `items/w`
@@ -98,9 +89,9 @@ And as mentioned above, `Admin` with its `*/*` value will meet both of those dem
 
 (** Requesting the token
 ---------
-On the Requesting Party side, we need to tell the AD that we need the appRoles assigned to our principals mapped to the token claims.
-We do that by specifying our `Application URI` as a scope, in case of the registerd sample it will look something like: `api://{clientid}/.default`, where the `/.default` suffix is a special identifier that tells AD to figure which role(s) the user has in the application instead of requesting one specific role. 
-The samples use [MSAL](https://github.com/AzureAD/microsoft-authentication-library-for-dotnet) to obtain and refresh the token as needed.
+The client requests an access token for the API using the scope `api://<api-client-id>/.default`. The `/.default` suffix requests the application permissions already granted to the calling service principal; the API checks those roles in the access token.
+
+The integration suites use [MSAL](https://github.com/AzureAD/microsoft-authentication-library-for-dotnet) with `WithClientAssertion` and `AcquireTokenForClient`. The callback reads a short-lived OIDC assertion for the client from a private file. Entra exchanges that assertion for the API access token. The resource-server example above takes the authority and audience as parameters and does not acquire a client credential.
 *)
 
 
