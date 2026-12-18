@@ -3,21 +3,17 @@ namespace AADTests
 open System
 open System.Net
 open System.Net.Http
+open System.Threading
+open System.Threading.Tasks
+
 open Microsoft.Identity.Client
+
 open AAD
 
 type ProxyResult<'r> =
     | Success of 'r
     | AuthenticationError of exn
     | AuthorizationError of HttpStatusCode
-
-module Async =
-    let catchResult comp = 
-        async {
-            match! comp |> Async.Catch with
-            | Choice1Of2 r -> return Success r
-            | Choice2Of2 err -> return AuthenticationError err
-        }
 
 module ProxyResult =
     let bindAsync comp r =
@@ -83,14 +79,26 @@ module ResourceProxy =
         mkNew address httpClient ignore
         
     let authenticate =
-        Dictionary.memoize (fun (scopes:seq<Scope>, clientId, Secret secret, authority: Uri) -> 
+        Dictionary.memoize (fun (scopes:seq<Scope>, clientId, source, authority: Uri) ->
+            let assertion = Func<CancellationToken, Task<string>>(fun ct -> AssertionSource.readAsync ct source)
             let app = ConfidentialClientApplicationBuilder.Create(ClientId.toString clientId)
-                        .WithClientSecret(secret)
+                        .WithClientAssertion(assertion)
                         .WithAuthority(authority)
                         .Build()
             fun (proxy:ResourceProxy) ->
-                ProxyAuthenticator.ofConfidentialClient (HeaderSetter.bearerAuthorization >> mkNew proxy.address proxy.httpClient)
-                                                        scopes
-                                                        app
-                |> Async.catchResult
+                async {
+                    try
+                        let! authenticated =
+                            ProxyAuthenticator.ofConfidentialClient
+                                (HeaderSetter.bearerAuthorization >> mkNew proxy.address proxy.httpClient)
+                                scopes app
+                        return Success authenticated
+                    with
+                    | :? OperationCanceledException as e ->
+                        return raise (OperationCanceledException(e.CancellationToken))
+                    | _ ->
+                        // Do not surface token-exchange responses or exception details in TRX.
+                        let message = sprintf "Federated authentication failed for %s." (ClientId.toString clientId)
+                        return AuthenticationError(InvalidOperationException message)
+                }
         )

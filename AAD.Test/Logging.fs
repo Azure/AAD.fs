@@ -6,15 +6,12 @@ open System.Net.Http
 
 type Log = string -> (string*obj) list -> unit
 
-type HttpClientLogger(innerHandler, log:Log) =
+type HttpClientLogger(innerHandler, log:Log, diagnostics:bool) =
     inherit DelegatingHandler(innerHandler)
     member private __.baseImpl (request, cancellationToken) = base.SendAsync (request, cancellationToken)
     override this.SendAsync(request:HttpRequestMessage, cancellationToken:CancellationToken):Task<HttpResponseMessage> =
         
         backgroundTask {
-            // CI artifacts include TRX attachments. Do not materialize credentials, tokens,
-            // query strings or token endpoint bodies in diagnostics in environment mode.
-            let diagnostics = System.Environment.GetEnvironmentVariable "AAD_TEST_USE_ENVIRONMENT" <> "true"
             if not diagnostics then ()
             elif isNull request.Content then
                 log "Request: {req}" ["req", box request]

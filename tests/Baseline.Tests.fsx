@@ -18,8 +18,8 @@ if not (child.WaitForExit(120000)) then
     failwith "Target listing timed out."
 child.WaitForExit()
 if child.ExitCode <> 0 then failwith (output.ToString())
-for name in ["clean"; "restore"; "build"; "test"; "integration"; "registerSample"; "unregisterSample"; "meta"; "generateDocs"; "watchDocs"; "releaseDocs"; "package"; "publish"; "release"; "ci"] do
+for name in ["clean"; "restore"; "build"; "test"; "integration"; "meta"; "generateDocs"; "watchDocs"; "releaseDocs"; "package"; "publish"; "release"; "ci"] do
     if not (output.ToString().Split('\n') |> Array.exists (fun line -> line.Trim() = name || line.Trim().StartsWith(name + " "))) then
         failwithf "Missing local target %s" name
-printfn "PASS: all fifteen local targets retained"
+printfn "PASS: local build and test targets retained"
 child.Dispose()

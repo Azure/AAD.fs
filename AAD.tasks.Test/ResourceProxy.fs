@@ -1,10 +1,13 @@
 namespace AADTests
 
 open System
-open System.Threading.Tasks
 open System.Net.Http
-open AAD
+open System.Threading
+open System.Threading.Tasks
+
 open Microsoft.Identity.Client
+
+open AAD
 
 /// An NSwag-like service proxy
 type ResourceProxy =
@@ -61,13 +64,23 @@ module ResourceProxy =
         mkNew address httpClient ignore
         
     let authenticate =
-        Dictionary.memoize (fun (scopes:seq<Scope>, clientId, Secret secret, authority: Uri) -> 
+        Dictionary.memoize (fun (scopes:seq<Scope>, clientId, source, authority: Uri) ->
+            let assertion = Func<CancellationToken, Task<string>>(fun ct -> AssertionSource.readAsync ct source)
             let app = ConfidentialClientApplicationBuilder.Create(ClientId.toString clientId)
-                        .WithClientSecret(secret)
+                        .WithClientAssertion(assertion)
                         .WithAuthority(authority)
                         .Build()
             fun (proxy:ResourceProxy) ->
-                ProxyAuthenticator.ofConfidentialClient (HeaderSetter.bearerAuthorization >> mkNew proxy.address proxy.httpClient)
-                                                        scopes
-                                                        app
+                task {
+                    try
+                        return! ProxyAuthenticator.ofConfidentialClient
+                            (HeaderSetter.bearerAuthorization >> mkNew proxy.address proxy.httpClient)
+                            scopes app
+                    with
+                    | :? OperationCanceledException as e ->
+                        return raise (OperationCanceledException(e.CancellationToken))
+                    | _ ->
+                        // Do not surface token-exchange responses or exception details in TRX.
+                        return invalidOp (sprintf "Federated authentication failed for %s." (ClientId.toString clientId))
+                }
         )

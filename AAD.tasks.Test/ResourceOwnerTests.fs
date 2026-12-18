@@ -11,6 +11,7 @@ open AADTests.TestsCommon
 
 /// Fixture to share initialization across all  3BodyProblem tests
 type Parties() =
+    let settings = Settings.Load()
     let mutable last = None
     let init httpClient =
         backgroundTask {
@@ -20,7 +21,7 @@ type Parties() =
                 let cts = new CancellationTokenSource()
                 let! address = Sample.start cts
                                             httpClient
-                                            [settings.Audience]
+                                            [Audience settings.Audience]
                                             settings.Authority
                 let proxy = ResourceProxy.mkDefault (Uri address)
                                                     httpClient
@@ -35,21 +36,29 @@ type Parties() =
             | Some(cts,_) -> cts.Cancel()
             | _ -> ()
             
-    member __.Init httpClient = (init httpClient).Result
+    member __.Settings = settings
+    member __.Init httpClient = init httpClient
     
 
 [<Trait("Category","integration")>]
 type ThreeBodyProblem(output: Xunit.Abstractions.ITestOutputHelper, fixture: Parties) =
     let httpClient = mkHttpClient output
+    let settings = fixture.Settings
+
+    let assertForbidden (read: unit -> Task<string>) =
+        task {
+            let! error = Assert.ThrowsAsync<ProxyException>(Func<Task>(fun () -> read ()))
+            error.Denied =! true
+        }
     
     interface IClassFixture<Parties>
 
     [<Fact>]
     member __.``Admin can write and read`` () =
         backgroundTask {
-          let _, proxy = fixture.Init httpClient
+          let! _, proxy = fixture.Init httpClient
           let requestor = 
-            proxy |> TaskRequestor.mkNew (ResourceProxy.authenticate ([settings.Scope], ClientId settings.AdminAppId, Secret settings.AdminSecret, settings.Authority))
+            proxy |> TaskRequestor.mkNew (ResourceProxy.authenticate ([Scope settings.Scope], ClientId settings.AdminAppId, settings.AdminAssertion, settings.Authority))
           let! response = requestor.Call (fun p -> p.read())
           response =! "Read!"
           let! response = requestor.Call (fun p -> p.write())
@@ -59,14 +68,10 @@ type ThreeBodyProblem(output: Xunit.Abstractions.ITestOutputHelper, fixture: Par
     [<Fact>]
     member __.``Writer can write but not read`` () =
         backgroundTask {
-          let _, proxy = fixture.Init httpClient
+          let! _, proxy = fixture.Init httpClient
           let requestor = 
-            proxy |> TaskRequestor.mkNew (ResourceProxy.authenticate ([settings.Scope], ClientId settings.WriterAppId, Secret settings.WriterSecret, settings.Authority))
-          try
-            let! _ = proxy.read()
-            ()
-          with
-            :? ProxyException as e when e.Denied -> ()
+            proxy |> TaskRequestor.mkNew (ResourceProxy.authenticate ([Scope settings.Scope], ClientId settings.WriterAppId, settings.WriterAssertion, settings.Authority))
+          do! assertForbidden (fun () -> requestor.Call (fun p -> p.read()))
           let! response = requestor.Call (fun p -> p.write())
           response =! "Written!"
         }
@@ -74,22 +79,17 @@ type ThreeBodyProblem(output: Xunit.Abstractions.ITestOutputHelper, fixture: Par
     [<Fact>]
     member __.``Reader can read`` () =
         backgroundTask {
-          let _, proxy = fixture.Init httpClient
+          let! _, proxy = fixture.Init httpClient
           let requestor = 
-            proxy |> TaskRequestor.mkNew (ResourceProxy.authenticate ([settings.Scope], ClientId settings.ReaderAppId, Secret settings.ReaderSecret, settings.Authority))
+            proxy |> TaskRequestor.mkNew (ResourceProxy.authenticate ([Scope settings.Scope], ClientId settings.ReaderAppId, settings.ReaderAssertion, settings.Authority))
           let! response = requestor.Call (fun p -> p.read())
           response =! "Read!"
         }
 
     [<Fact>]
-    member __.``Forbidden`` () =
+    member __.``Anonymous read is forbidden`` () =
         backgroundTask {
-          let _, proxy = fixture.Init httpClient
-          let! response = proxy.provision() // should always succeed
-
-          try
-            let! _ = proxy.read()
-            ()
-          with
-            :? ProxyException as e when e.Denied -> ()
+          let! _, proxy = fixture.Init httpClient
+          do! proxy.provision()
+          do! assertForbidden proxy.read
         } 
