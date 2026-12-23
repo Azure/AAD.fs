@@ -109,6 +109,8 @@ check "trust precedes the same-stage protected connection references and the liv
                    "condition: eq(1, 0)"; "azureSubscription: AAD-fs-Test-${{ role }}"; "-t preview-integration"])
 check "preview runs the test gate before publishing results or packages"
     (previewSteps ["-t preview-integration"; "PublishTestResults@2"; "-t preview-publish"])
+check "preview installs Azure CLI after the test gate and before publishing packages"
+    (previewSteps ["-t preview-integration"; "PublishTestResults@2"; "dnf install -y azure-cli"; "-t preview-publish"])
 let integrationStep =
     let start = previewJob.IndexOf("-t preview-integration", StringComparison.Ordinal)
     let stop = previewJob.IndexOf("PublishTestResults@2", start, StringComparison.Ordinal)

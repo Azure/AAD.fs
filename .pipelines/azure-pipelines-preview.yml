@@ -142,6 +142,10 @@ extends:
             failTaskOnFailedTests: true
             failTaskOnFailureToPublishResults: true
             failTaskOnMissingResultsFile: true
+        # WARNING: Runtime package install - approved by user. The 1ES Azure Linux
+        # image has no Azure CLI; install it from the distro's Microsoft-signed repository.
+        - script: sudo dnf install -y azure-cli
+          displayName: Install Azure CLI from the Azure Linux repository
         - task: AzureCLI@2
           displayName: Publish the tested previews to the preview feed
           inputs:
