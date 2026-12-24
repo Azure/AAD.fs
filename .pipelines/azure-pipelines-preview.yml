@@ -142,20 +142,22 @@ extends:
             failTaskOnFailedTests: true
             failTaskOnFailureToPublishResults: true
             failTaskOnMissingResultsFile: true
-        # WARNING: Runtime package install - approved by user. The 1ES Azure Linux
-        # image has no Azure CLI; install it from the distro's Microsoft-signed repository.
-        - script: sudo dnf install -y azure-cli
-          displayName: Install Azure CLI from the Azure Linux repository
+        # Declare the protected publisher connection without logging in to ARM.
         - task: AzureCLI@2
-          displayName: Publish the tested previews to the preview feed
+          displayName: Reference the preview feed federated connection
+          condition: eq(1, 0)
           inputs:
             azureSubscription: AAD-fs-Preview-Feed
             scriptType: bash
             scriptLocation: inlineScript
-            addSpnToEnvironment: false
-            useGlobalConfig: false
-            visibleAzLogin: false
-            inlineScript: ./build.fsx -t preview-publish
+            inlineScript: exit 1
+        - script: ./build.fsx -t preview-publish
+          displayName: Publish the tested previews to the preview feed
           env:
             ARTIFACT_DIRECTORY: $(Pipeline.Workspace)/drop
             PREVIEW_FEED: $(PREVIEW_FEED)
+            PREVIEW_FEED_TENANT_ID: $(PREVIEW_FEED_TENANT_ID)
+            PREVIEW_FEED_CLIENT_ID: $(PREVIEW_FEED_CLIENT_ID)
+            PREVIEW_FEED_SERVICE_CONNECTION_ID: $(PREVIEW_FEED_SERVICE_CONNECTION_ID)
+            SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+            SYSTEM_OIDCREQUESTURI: $(System.OidcRequestUri)

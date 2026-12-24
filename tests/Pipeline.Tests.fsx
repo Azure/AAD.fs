@@ -4,11 +4,15 @@
 open System
 open System.IO
 open System.IO.Compression
+open System.Net
+open System.Net.Http
 open System.Text
 open System.Diagnostics
+open System.Threading.Tasks
 open System.Reflection.Metadata
 open System.Reflection.PortableExecutable
 open System.Text.Json
+open System.Text.RegularExpressions
 open System.Xml.Linq
 open Build.Pipeline
 
@@ -75,6 +79,116 @@ let assertPreviewPreflightRejectsMissingCredentials () =
 
 assertPreviewPreflightRejectsMissingCredentials ()
 
+let previewOidcEndpoint = "https://dev.azure.com/example/project/_apis/distributedtask/hubs/build/plans/123/jobs/456/oidctoken"
+let previewTokenSettings =
+    ["TF_BUILD", "true"
+     "PREVIEW_FEED_TOKEN", null
+     "PREVIEW_FEED_TENANT_ID", "11111111-1111-1111-1111-111111111111"
+     "PREVIEW_FEED_CLIENT_ID", "22222222-2222-2222-2222-222222222222"
+     "PREVIEW_FEED_SERVICE_CONNECTION_ID", "33333333-3333-3333-3333-333333333333"
+     "SYSTEM_OIDCREQUESTURI", previewOidcEndpoint + "?discard=untrusted"
+     "SYSTEM_ACCESSTOKEN", "synthetic-job-token"
+     "PATH", Path.Combine(Path.GetTempPath(), "aad-no-cli-" + Guid.NewGuid().ToString("N"))]
+
+let withEnvironment settings action =
+    task {
+        let previous = settings |> List.map (fun (name, _) -> name, Environment.GetEnvironmentVariable name)
+        try
+            for name, value in settings do Environment.SetEnvironmentVariable(name, value)
+            return! action ()
+        finally
+            for name, value in previous do Environment.SetEnvironmentVariable(name, value)
+    }
+
+let runContract (work: Task) = work.GetAwaiter().GetResult()
+
+let tokenResponse status json =
+    new HttpResponseMessage(status, Content = new StringContent(json: string))
+
+let previewClient send =
+    let handler =
+        { new HttpMessageHandler() with
+            override _.SendAsync(request, cancellationToken) = send request cancellationToken }
+    new HttpClient(handler)
+
+let previewAssertion = "eyJhbGciOiJSUzI1NiJ9.e30.YQ"
+
+let rejectsPreview name (message: string) (action: unit -> Task<'a>) =
+    task {
+        try
+            let! _ = action ()
+            failwithf "FAIL: %s (operation succeeded)" name
+        with :? InvalidOperationException as error ->
+            check name
+                (error.Message.Contains(message, StringComparison.Ordinal)
+                 && (["sensitive-invalid-input"; "synthetic-job-token"; previewAssertion]
+                     |> List.forall (fun value -> not (error.ToString().Contains value))))
+    }
+
+let assertPreviewTokenExchange () =
+    withEnvironment previewTokenSettings (fun () -> task {
+        let mutable requests = 0
+        let mutable rejectExchange = false
+        use client = previewClient (fun request cancellationToken -> task {
+            requests <- requests + 1
+            check "preview sends cancellable POST requests" (request.Method = HttpMethod.Post && cancellationToken.CanBeCanceled)
+            match requests with
+            | 1 ->
+                let query = "?api-version=7.1-preview.1&serviceConnectionId=33333333-3333-3333-3333-333333333333"
+                check "preview requests the configured service connection using the job bearer token"
+                    (request.RequestUri.AbsoluteUri = previewOidcEndpoint + query
+                     && string request.Headers.Authorization = "Bearer synthetic-job-token")
+                return tokenResponse HttpStatusCode.OK (sprintf """{"oidcToken":"%s"}""" previewAssertion)
+            | 2 when rejectExchange ->
+                return tokenResponse HttpStatusCode.Unauthorized ("sensitive-invalid-input synthetic-job-token " + previewAssertion)
+            | 2 ->
+                let! body = request.Content.ReadAsStringAsync cancellationToken
+                let fields =
+                    body.Split('&')
+                    |> Array.map (fun pair ->
+                        let parts = pair.Split('=', 2)
+                        parts[0], WebUtility.UrlDecode parts[1])
+                    |> Map.ofArray
+                check "preview exchanges only with the configured tenant, without forwarding the job token"
+                    (request.RequestUri.AbsoluteUri = "https://login.microsoftonline.com/11111111-1111-1111-1111-111111111111/oauth2/v2.0/token"
+                     && isNull request.Headers.Authorization
+                     && request.Content.Headers.ContentType.MediaType = "application/x-www-form-urlencoded")
+                check "preview exchanges the assertion for an Azure DevOps application token"
+                    (fields = Map.ofList
+                        ["client_id", "22222222-2222-2222-2222-222222222222"
+                         "scope", "499b84ac-1321-427f-aa17-267ca6975798/.default"
+                         "grant_type", "client_credentials"
+                         "client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+                         "client_assertion", previewAssertion])
+                return tokenResponse HttpStatusCode.OK """{"token_type":"Bearer","expires_in":3600,"access_token":"synthetic-preview-token"}"""
+            | _ -> return failwith "Unexpected preview authentication request." })
+        let getToken () = previewAccessTokenWith client
+        let! token = getToken ()
+        check "ADO preview obtains a feed token without Azure CLI" (token = "synthetic-preview-token" && requests = 2)
+        requests <- 0
+        rejectExchange <- true
+        do! rejectsPreview "Entra rejection does not expose credentials or response content" "HTTP 401" getToken
+    })
+
+let assertPreviewTokenConfiguration () =
+    withEnvironment previewTokenSettings (fun () -> task {
+        use client = previewClient (fun _ _ -> failwith "Invalid configuration or an explicit override must not reach HTTP.")
+        let getToken () = previewAccessTokenWith client
+        for name, invalid in
+            ["PREVIEW_FEED_TENANT_ID", null
+             "PREVIEW_FEED_SERVICE_CONNECTION_ID", "$(sensitive-invalid-input)"
+             "PREVIEW_FEED_TOKEN", "$(sensitive-invalid-input)"] do
+            do! withEnvironment [(name, invalid)] (fun () ->
+                rejectsPreview $"preview rejects missing or unresolved {name} before HTTP" name getToken)
+        do! withEnvironment ["PREVIEW_FEED_TENANT_ID", null; "PREVIEW_FEED_TOKEN", "explicit-token"] (fun () -> task {
+            let! token = getToken ()
+            check "explicit preview token bypasses federation configuration and HTTP" (token = "explicit-token")
+        })
+    })
+
+runContract (assertPreviewTokenExchange ())
+runContract (assertPreviewTokenConfiguration ())
+
 // Each job starts on a fresh agent: a bootstrap in another job is not sufficient.
 let pipelineJob relative name =
     let yaml = File.ReadAllText(Path.Combine(Build.root, ".pipelines", relative))
@@ -107,14 +221,50 @@ let previewSteps markers =
 check "trust precedes the same-stage protected connection references and the live gate"
     (previewSteps ["-t check-trust"; "each role in split('Reader,Writer,Admin', ',')"; "- task: AzureCLI@2"
                    "condition: eq(1, 0)"; "azureSubscription: AAD-fs-Test-${{ role }}"; "-t preview-integration"])
-check "preview runs the test gate before publishing results or packages"
-    (previewSteps ["-t preview-integration"; "PublishTestResults@2"; "-t preview-publish"])
-check "preview installs Azure CLI after the test gate and before publishing packages"
-    (previewSteps ["-t preview-integration"; "PublishTestResults@2"; "dnf install -y azure-cli"; "-t preview-publish"])
-let integrationStep =
-    let start = previewJob.IndexOf("-t preview-integration", StringComparison.Ordinal)
-    let stop = previewJob.IndexOf("PublishTestResults@2", start, StringComparison.Ordinal)
-    previewJob.Substring(start, stop - start)
+
+let yamlBlocks header (yaml: string) =
+    let pattern = @"(?m)^( *)" + Regex.Escape header + @"[ \t]*\r?\n(?:^\1 +[^\r\n]*(?:\r?\n|$)|^[ \t]*\r?\n)*"
+    Regex.Matches(yaml, pattern) |> Seq.cast<Match>
+
+let yamlLine line (block: Match) =
+    Regex.IsMatch(block.Value, @"(?m)^ +" + Regex.Escape line + @"[ \t]*\r?$")
+
+let oneBlock label blocks =
+    match Seq.tryExactlyOne blocks with
+    | Some block -> block
+    | None -> failwithf "FAIL: expected one %s" label
+
+let previewIntegration = previewJob |> yamlBlocks "- script: ./build.fsx -t preview-integration" |> oneBlock "preview integration step"
+let previewResults = previewJob |> yamlBlocks "- task: PublishTestResults@2" |> oneBlock "preview integration results step"
+let publisherDeclaration =
+    previewJob
+    |> yamlBlocks "- task: AzureCLI@2"
+    |> Seq.filter (yamlLine "azureSubscription: AAD-fs-Preview-Feed")
+    |> oneBlock "protected preview publisher declaration"
+let previewPublish = previewJob |> yamlBlocks "- script: ./build.fsx -t preview-publish" |> oneBlock "live preview publish script"
+
+check "the protected preview publisher declaration is always skipped"
+    (yamlLine "condition: eq(1, 0)" publisherDeclaration)
+check "preview runs integration and publishes its evidence before the publisher declaration and live publish script"
+    ([previewIntegration; previewResults; publisherDeclaration; previewPublish]
+     |> List.pairwise |> List.forall (fun (before, after) -> before.Index < after.Index))
+check "preview publish only runs after successful preceding steps"
+    (let condition = Regex.Match(previewPublish.Value, @"(?m)^ +condition:[ \t]*([^\r\n]*)")
+     not condition.Success || condition.Groups[1].Value.Trim() = "succeeded()")
+check "the live preview publish script uses the display name required by promotion"
+    (yamlLine ("displayName: " + publishTask) previewPublish)
+let previewPublishEnv = previewPublish.Value |> yamlBlocks "env:" |> oneBlock "preview publish environment"
+for mapping in
+    ["ARTIFACT_DIRECTORY: $(Pipeline.Workspace)/drop"
+     "PREVIEW_FEED: $(PREVIEW_FEED)"
+     "PREVIEW_FEED_TENANT_ID: $(PREVIEW_FEED_TENANT_ID)"
+     "PREVIEW_FEED_CLIENT_ID: $(PREVIEW_FEED_CLIENT_ID)"
+     "PREVIEW_FEED_SERVICE_CONNECTION_ID: $(PREVIEW_FEED_SERVICE_CONNECTION_ID)"
+     "SYSTEM_ACCESSTOKEN: $(System.AccessToken)"
+     "SYSTEM_OIDCREQUESTURI: $(System.OidcRequestUri)"] do
+    check ("the live preview publish script maps " + mapping.Split(':')[0]) (yamlLine mapping previewPublishEnv)
+
+let integrationStep = previewIntegration.Value
 check "the live test step gets the OIDC endpoint and job token"
     (["AAD_TEST_ASSERTION_SOURCE: azure-pipelines"; "SYSTEM_ACCESSTOKEN: $(System.AccessToken)"
       "SYSTEM_OIDCREQUESTURI: $(System.OidcRequestUri)"]
@@ -410,8 +560,18 @@ try
         new MemoryStream(content) :> Stream
     rejects "build-only drop cannot be promoted" "results" (fun () ->
         fetchPreview (client (zipCandidate ())) 42u (Path.Combine(fixture, "untested")) |> ignore)
+    let publishCandidate () = publishPreview libraryVersion candidate
+    let rejectPublish name message =
+        withEnvironment ["PREVIEW_FEED", "https://pkgs.dev.azure.com/avs-oss/Public/_packaging/Test/nuget/v3/index.json"
+                         "PREVIEW_FEED_TOKEN", "$(UNRESOLVED)"] (fun () -> rejectsPreview name message publishCandidate)
+        |> runContract
+    rejectPublish "preview publication requires live results before authentication" "results"
     writeResults "integration"
     writeJson (Path.Combine(candidate, "integration.json")) (hashes (Path.Combine(candidate, "results/integration")))
+    File.AppendAllText(Path.Combine(candidate, "results/integration/AAD.Test.trx"), "\n")
+    rejectPublish "preview publication verifies the live result seal before authentication" "Integration evidence changed"
+    writeResults "integration"
+    rejectPublish "sealed successful preview reaches feed authentication" "PREVIEW_FEED_TOKEN"
     let artifact = Path.Combine(fixture, "promotion")
     let promotion = fetchPreview (client (zipCandidate ())) 42u artifact
     check "fetch records authenticated run commit" (promotion.SourceVersion = commit)
@@ -493,6 +653,12 @@ try
                 ["BUILD_REPOSITORY_NAME", "fork/AAD.fs"; "BUILD_REASON", "Manual"; "BUILD_SOURCEBRANCH", "refs/heads/master"
                  "RELEASE_REQUESTED", "true"; "ARTIFACT_DIRECTORY", Path.Combine(scratch, "never-created")]
         check ("single-target trust guard: " + target) (code <> 0 && output.Contains("master run"))
+    let prCode, prOutput =
+        probe ["--single-target"; "-t"; "preview-publish"]
+            ["BUILD_REPOSITORY_NAME", "Azure/AAD.fs"; "BUILD_REASON", "PullRequest"
+             "BUILD_SOURCEBRANCH", "refs/heads/master"; "TF_BUILD", "true"
+             "ARTIFACT_DIRECTORY", Path.Combine(scratch, "never-created")]
+    check "PR publication cannot reach artifact or token handling" (prCode <> 0 && prOutput.Contains "trusted master run")
     let code, output =
         probe ["--single-target"; "-t"; "promote-fetch"]
             ["BUILD_REPOSITORY_NAME", "Azure/AAD.fs"; "BUILD_REASON", "Manual"; "BUILD_SOURCEBRANCH", "refs/heads/master"

@@ -57,7 +57,10 @@ module Pipeline =
     open System.Reflection.PortableExecutable
     open System.Text
     open System.Text.Json
+    open System.Threading
     open System.Xml.Linq
+
+    open AADTests.Environment
 
     let testProjects = ["AAD.Test"; "AAD.tasks.Test"]
     let frameworks = ["net8.0"; "net10.0"]
@@ -192,7 +195,10 @@ module Pipeline =
         for name in ["Microsoft.AspNetCore.Http.Abstractions"; "Microsoft.AspNetCore.Http.Features"; "Microsoft.AspNetCore.Http"] do
             File.Copy(Path.Combine(framework, name + ".dll"), Path.Combine(destination, name + ".dll"), true)
 
-    // AzureCLI@2 supplies an isolated login. Never echo token output or failed az diagnostics.
+    let private azureDevOpsResource = "499b84ac-1321-427f-aa17-267ca6975798"
+
+    // Used by promotion's isolated AzureCLI login and by preauthenticated local runs.
+    // Never echo token output or failed az diagnostics.
     let accessToken name =
         match System.Environment.GetEnvironmentVariable name with
         | value when not (String.IsNullOrWhiteSpace value) -> required name
@@ -200,7 +206,7 @@ module Pipeline =
             let program, prefix =
                 if OperatingSystem.IsWindows() then "cmd.exe", ["/c"; "az.cmd"] else "az", []
             let start = ProcessStartInfo(program, UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true)
-            (prefix @ ["account"; "get-access-token"; "--resource"; "499b84ac-1321-427f-aa17-267ca6975798"
+            (prefix @ ["account"; "get-access-token"; "--resource"; azureDevOpsResource
                        "--query"; "accessToken"; "--output"; "tsv"; "--only-show-errors"])
             |> List.iter start.ArgumentList.Add
             let output = StringBuilder()
@@ -215,6 +221,68 @@ module Pipeline =
             if child.ExitCode <> 0 || String.IsNullOrWhiteSpace token then
                 invalidOp (sprintf "Configure %s or a preauthenticated AzureCLI task." name)
             token
+
+    let private readAzureDevOpsToken (payload: JsonElement) =
+        if payload.ValueKind <> JsonValueKind.Object then
+            invalidOp "Entra preview feed token response must be a JSON object."
+        let field (name: string) =
+            match payload.TryGetProperty name with
+            | true, value when value.ValueKind = JsonValueKind.String ->
+                try value.GetString()
+                with :? InvalidOperationException -> null
+            | _ -> null
+        let kind, token = field "token_type", field "access_token"
+        if not (String.Equals(kind, "Bearer", StringComparison.OrdinalIgnoreCase)
+                && AssertionSource.isBearerToken token) then
+            invalidOp "Entra preview feed token response did not contain a valid bearer token."
+        token
+
+    let private exchangePreviewToken (client: HttpClient) deadline (endpoint: Uri) (clientId: Guid) assertion =
+        task {
+            use request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+            request.Content <-
+                [ "client_id", clientId.ToString("D")
+                  "scope", azureDevOpsResource + "/.default"
+                  "grant_type", "client_credentials"
+                  "client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+                  "client_assertion", assertion ]
+                |> List.map System.Collections.Generic.KeyValuePair
+                |> fun fields -> new FormUrlEncodedContent(fields)
+            try
+                use! response = client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline)
+                if not response.IsSuccessStatusCode then
+                    invalidOp (sprintf "Entra preview feed token exchange failed (HTTP %d)." (int response.StatusCode))
+                use! body = response.Content.ReadAsStreamAsync deadline
+                use! document = JsonDocument.ParseAsync(body, cancellationToken = deadline)
+                return readAzureDevOpsToken document.RootElement
+            with
+            | :? HttpRequestException
+            | :? IOException
+            | :? JsonException -> return invalidOp "Entra preview feed token exchange failed."
+        }
+
+    let private federatedPreviewToken client =
+        task {
+            let tenant = requiredId required "PREVIEW_FEED_TENANT_ID"
+            let clientId = requiredId required "PREVIEW_FEED_CLIENT_ID"
+            let source = AssertionSource.loadAzurePipelines required "PREVIEW_FEED_SERVICE_CONNECTION_ID"
+            let endpoint = Uri($"https://login.microsoftonline.com/{tenant:D}/oauth2/v2.0/token")
+            use deadline = new CancellationTokenSource(TimeSpan.FromSeconds 30.)
+            try
+                let! assertion = AssertionSource.readWith client deadline.Token source
+                return! exchangePreviewToken client deadline.Token endpoint clientId assertion
+            with :? OperationCanceledException ->
+                return invalidOp "Preview feed authentication timed out."
+        }
+
+    let previewAccessTokenWith (client: HttpClient) =
+        task {
+            let name = "PREVIEW_FEED_TOKEN"
+            match System.Environment.GetEnvironmentVariable name with
+            | value when not (String.IsNullOrWhiteSpace value) -> return required name
+            | _ when isPipeline () -> return! federatedPreviewToken client
+            | _ -> return accessToken name
+        }
 
     let canTest repository reason branch =
         repository = "Azure/AAD.fs"
@@ -481,15 +549,19 @@ module Pipeline =
             Directory.Delete(directory, true)
 
     let publishPreview version artifact =
-        verifyPreviewArtifact version artifact
-        assertResults testProjects (Path.Combine(artifact, "results/integration"))
-        if hashes (Path.Combine(artifact, "results/integration")) <> readJson<Map<string, string>> (Path.Combine(artifact, "integration.json")) then
-            invalidOp "Integration evidence changed."
-        let feed = required "PREVIEW_FEED" |> previewFeed
-        let token = accessToken "PREVIEW_FEED_TOKEN"
-        withFeedConfig feed token (fun config ->
-            for package in packageFiles (previewOf version) (Path.Combine(artifact, "nuget")) do
-                dotnet root ["nuget"; "push"; package; "--source"; "preview"; "--api-key"; "az"; "--configfile"; config])
+        backgroundTask {
+            verifyPreviewArtifact version artifact
+            let results = Path.Combine(artifact, "results/integration")
+            assertResults testProjects results
+            if hashes results <> readJson<Map<string, string>> (Path.Combine(artifact, "integration.json")) then
+                invalidOp "Integration evidence changed."
+            let feed = required "PREVIEW_FEED" |> previewFeed
+            use client = new HttpClient(AssertionSource.createHandler ())
+            let! token = previewAccessTokenWith client
+            withFeedConfig feed token (fun config ->
+                for package in packageFiles (previewOf version) (Path.Combine(artifact, "nuget")) do
+                    dotnet root ["nuget"; "push"; package; "--source"; "preview"; "--api-key"; "az"; "--configfile"; config])
+        }
 
     let jsonText names (element: JsonElement) =
         let value = names |> List.fold (fun (node: JsonElement) name -> node.GetProperty(name: string)) element
@@ -966,7 +1038,8 @@ Target.create "preview-integration" (fun _ ->
     Pipeline.testPreview (Pipeline.currentReleaseVersion ()) (Pipeline.artifactDirectory ()))
 Target.create "preview-publish" (fun _ ->
     Pipeline.assertTrusted ()
-    Pipeline.publishPreview (Pipeline.currentReleaseVersion ()) (Pipeline.artifactDirectory ()))
+    // FAKE callbacks are synchronous; join here so it records the actual publication result.
+    (Pipeline.publishPreview (Pipeline.currentReleaseVersion ()) (Pipeline.artifactDirectory ())).GetAwaiter().GetResult())
 Target.create "promote-fetch" (fun _ -> Pipeline.promoteFetch (Pipeline.artifactDirectory ()))
 Target.create "promote-pack" (fun _ -> Pipeline.packPromotion (Pipeline.artifactDirectory ()))
 Target.create "promote-stage" (fun _ -> Pipeline.stagePromotion (Pipeline.artifactDirectory ()))
