@@ -17,10 +17,12 @@ let private required name =
         invalidOp (sprintf "Configure %s for federated integration tests." name)
     value
 
-let private id name =
-    match Guid.TryParse(required name) with
+let internal requiredId (read: string -> string) name =
+    match Guid.TryParse(read name) with
     | true, id when id <> Guid.Empty -> id
     | _ -> invalidOp (sprintf "%s must be a nonempty GUID." name)
+
+let private id name = requiredId required name
 
 let private requireDistinct message ids =
     if Set.count (set ids) <> 3 then invalidOp message
@@ -46,9 +48,12 @@ module AssertionSource =
     let private unreadable variable =
         InvalidOperationException(sprintf "%s must point to a readable assertion file." variable)
 
+    let internal isBearerToken (value: string) =
+        not (isNull value) && bearerToken.IsMatch value
+
     let private jobToken () =
         let value = required "SYSTEM_ACCESSTOKEN"
-        if not (bearerToken.IsMatch value) then invalidOp "SYSTEM_ACCESSTOKEN is not a valid bearer token."
+        if not (isBearerToken value) then invalidOp "SYSTEM_ACCESSTOKEN is not a valid bearer token."
         value
 
     let private azurePipelines () =
@@ -61,6 +66,10 @@ module AssertionSource =
         // Check the job token exists, but do not retain it in a settings record or cache key.
         jobToken () |> ignore
         fun connectionId -> AzurePipelines(endpoint, connectionId)
+
+    let internal loadAzurePipelines read variable =
+        let connectionId = requiredId read variable
+        azurePipelines () connectionId
 
     let internal loadRoles () =
         match Environment.GetEnvironmentVariable "AAD_TEST_ASSERTION_SOURCE" with
@@ -142,7 +151,11 @@ module AssertionSource =
             | JsonValueKind.Object ->
                 match document.RootElement.TryGetProperty "oidcToken" with
                 | true, value when value.ValueKind = JsonValueKind.String ->
-                    return validate "Azure Pipelines OIDC response" (value.GetString())
+                    let assertion =
+                        try value.GetString()
+                        with :? InvalidOperationException ->
+                            invalidOp "Azure Pipelines OIDC response contains an invalid oidcToken."
+                    return validate "Azure Pipelines OIDC response" assertion
                 | _ -> return invalidOp "Azure Pipelines OIDC response is missing oidcToken."
             | _ -> return invalidOp "Azure Pipelines OIDC response must be a JSON object."
         }
