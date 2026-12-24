@@ -12,7 +12,7 @@
     <Compile Include="Noop.fs" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.19.1" />
+    <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.25.0" />
     <PackageReference Include="Suave" Version="2.6.*" />
   </ItemGroup>
 </Project>
